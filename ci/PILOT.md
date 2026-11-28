@@ -174,10 +174,17 @@ branch is updated from the base.
   (warn, the `large` label, "look for a natural seam"). A PR into the default branch now has its
   size reported, not judged.
 
-- Plan PR (built 2026-11-28, not yet run): the plan scorecard passes the approved loans plan
-  (4654845: 18 of 18 scenarios, sizes, hot paths 1 and 4, public names for every step), and its
-  tests break the plan each way the rows check. The first CI critique gives the baseline cost;
-  the loans critique ran locally and recorded none.
+- Run 9 (the plan PR, replayed: PR #6 of the sandbox, the approved loans plan 4654845 as a plan
+  PR into a temporary `feature/loans` at the spec): the plan scorecard passed (18 of 18
+  scenarios, sizes, hot paths 1 and 4, public names for every step) with the step jobs skipped.
+  `/critique` posted 4 gaps on their plan lines, 0 blocking, $1.57 API-equivalent, 13 turns, 4.5
+  minutes (the local critique of the draft: 5.7 minutes, 143k tokens, cost not recorded). The
+  plan had already passed the local critique, yet two of the four gaps are defects the build met
+  later: the trigger's doubled INSERT trace (built as the loosened `StatementLog` guard that run
+  6's review caught) and which member a return's reply names (the outer-spaces question that
+  reached the user only at validation). One is still open in the code (idempotency is three
+  hand-written tests, not a list of every write), and one the writer got right anyway (`catalog`'s
+  `__all__` gains `loans`). The re-check path is not yet run live.
 
 ## The end-to-end sandbox
 `arkataev/flow-sandbox` (private, `~/dev/flow-sandbox`): a lending library in the solid shape,
