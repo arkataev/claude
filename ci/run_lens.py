@@ -1,7 +1,9 @@
-"""Run a reviewer agent with one lens on the working-tree change and save its structured result.
+"""Run a flow agent headless in CI and save its structured result.
 
-The change under review must already be uncommitted (the workflow resets the PR's commits onto
-their merge base), because the reviewer agents review `git diff` plus the untracked files.
+The prompt is `ci/prompts/<prompt>.md`: `review` runs a reviewer with one lens on the working-tree
+change, `critique` and `recheck` run the critic on a plan. For a review the change must already
+be uncommitted (the workflow resets the PR's commits onto their merge base), because the reviewer
+agents review `git diff` plus the untracked files.
 """
 
 import argparse
@@ -11,24 +13,6 @@ import sys
 import time
 from pathlib import Path
 from typing import Any
-
-PROMPT = """Review the change for the brief {brief}.
-
-{lens}
-The caller ran the gate and the step scorecard in CI just now, on this same commit:
-
-{scorecard}
-Do not run the gate again; report its row as the gate's result. Every row is already on the PR:
-do not report again what a row reports (a scenario with no citing test, the size, a public name).
-Spend your findings on what no script sees, such as whether a citing test really checks its
-scenario.
-
-This is a CI run on a pull request. The change under review is the working-tree diff against the
-PR's base (`git diff` plus the untracked files in `git status`). There is no designer to ask and
-no follow-up message: give your whole review in this one answer. Your final answer must match the
-JSON schema: put the review skill's report in "report", and every finding of the report also as
-one item of "findings".
-"""
 
 # `--agent` runs the agent as the main session, where its `skills:` are only listed, not loaded
 # as they are for a subagent; their text goes in the system prompt so CI reviews as locally.
@@ -42,17 +26,17 @@ TIMEOUT_SECONDS = 25 * 60
 
 
 def main() -> int:
-    """Run one lens and write its result file; a failed run is recorded, not raised."""
+    """Run the agent once and write its result file; a failed run is recorded, not raised."""
     args = _arguments()
     flow, home = Path(args.flow), Path(args.claude_home)
     agent = AgentFile.read(home / "agents" / f"{args.agent}.md")
     skills = {name: (home / "skills" / name / "SKILL.md").read_text() for name in agent.skills}
-    prompt = PROMPT.format(brief=args.brief, scorecard=Path(args.scorecard).read_text(), lens=(flow / "ci/lenses" / f"{args.lens}.md").read_text())
-    command = review_command(args.agent, agent, skills, (flow / "ci/findings.schema.json").read_text(), args.budget)
+    prompt = (flow / "ci/prompts" / f"{args.prompt}.md").read_text().format(**prompt_fields(args, flow))
+    command = review_command(args.agent, agent, skills, (flow / "ci" / args.schema).read_text(), args.budget)
     started = time.monotonic()
     result = _run(command, prompt)
     result |= {
-        "lens": args.lens,
+        "lens": args.lens or args.prompt,
         "agent": args.agent,
         "effort": agent.effort,
         "preloaded": {name: len(text) for name, text in skills.items()},
@@ -61,8 +45,20 @@ def main() -> int:
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out).write_text(json.dumps(result, indent=2))
     claude = result.get("claude") or {}
-    print(f"lens {args.lens}: exit {result['exit_code']}, preloaded {list(skills)}, structured={claude.get('structured_output') is not None}")
+    print(f"{result['lens']}: exit {result['exit_code']}, preloaded {list(skills)}, structured={claude.get('structured_output') is not None}")
     return 0
+
+
+def prompt_fields(args: argparse.Namespace, flow: Path) -> dict[str, str]:
+    """The values a prompt template may use; a file not given is empty."""
+    return {
+        "brief": args.brief or "",
+        "plan": args.plan or "",
+        "lens": (flow / "ci/lenses" / f"{args.lens}.md").read_text() if args.lens else "",
+        "scorecard": _text(args.scorecard),
+        "threads": _text(args.threads) or "(none)\n",
+        "plan_diff": _text(args.plan_diff),
+    }
 
 
 class AgentFile:
@@ -144,17 +140,31 @@ def failure(exit_code: int, claude: dict[str, Any] | None) -> str | None:
     return None
 
 
+def _text(path: str | None) -> str:
+    return Path(path).read_text() if path else ""
+
+
 def _arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--lens", required=True)
-    parser.add_argument("--brief", required=True)
+    parser.add_argument("--prompt", default="review", choices=("review", "critique", "recheck"))
+    parser.add_argument("--schema", default="findings.schema.json", help="in the flow's ci/ folder")
+    parser.add_argument("--lens", help="review only")
+    parser.add_argument("--brief", help="review only")
+    parser.add_argument("--plan", help="critique and recheck: the plan's path")
+    parser.add_argument("--threads", help="recheck: the earlier findings with their replies")
+    parser.add_argument("--plan-diff", help="recheck: the diff of the spec's folder since the last critique")
     parser.add_argument("--agent", default="reviewer")
     parser.add_argument("--flow", required=True, help="the flow checkout")
     parser.add_argument("--claude-home", default=str(Path.home() / ".claude"))
     parser.add_argument("--out", required=True)
     parser.add_argument("--budget", default="3")
     parser.add_argument("--scorecard", required=True, help="the scorecard's rows, as the CI ran them")
-    return parser.parse_args()
+    arguments = parser.parse_args()
+    if arguments.prompt == "review" and not (arguments.lens and arguments.brief):
+        parser.error("a review needs --lens and --brief")
+    if arguments.prompt != "review" and not arguments.plan:
+        parser.error("a critique needs --plan")
+    return arguments
 
 
 if __name__ == "__main__":

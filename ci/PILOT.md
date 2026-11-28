@@ -18,7 +18,8 @@ A comment `/review specs/<feature>/stepN-brief.md [lens,lens,...]` on a PR, by t
    comment), and keeps `findings.json` for 90 days.
 
 ## Setting it up for a project
-- The project calls `review.yml` from its own workflow (see the sandbox `flow-pilot`).
+- The project calls `review.yml` and `critique.yml` from its own workflow on a comment, and
+  `scorecard.yml` on every `pull_request` event (see the sandbox's `.github/workflows/`).
 - Secret `CLAUDE_CODE_OAUTH_TOKEN`: the output of `claude setup-token` (the subscription).
   `ANTHROPIC_API_KEY` must not be set in these jobs, or it wins over the token.
 - While this repo is private: in its Settings, Actions, General, "Access", allow the user's own
@@ -51,6 +52,32 @@ status:
 `/review` runs the same gate once before any reviewer. If it fails, the review is skipped with a
 comment that shows why; if it passes, the reviewers get its result and do not run it again (the
 review skills already say "run it unless the caller just did").
+
+## The plan PR
+The plan gets the same treatment as a step (the user, 2026-11-28): before, the critic ran only in
+the designer's session, so its findings, its cost and their triage were written down nowhere,
+and it ran whatever agent files the laptop had. Now the plan is a PR from `plan/<name>` into
+`feature/<name>`, and merging it records the user's approval.
+
+- **The plan scorecard** (`ci/plan_checks.py`, run by `scorecard.yml` on a PR whose head is
+  `plan/...`, with no gate since a plan changes no code): `coverage`, every scenario of the
+  feature's `.feature` files in exactly one step and no name that is not a scenario; `steps`,
+  numbered 1 to n, each with a size (small, medium, large) and a hot-path answer, a hot path with
+  prototype numbers, a large step with its seam; `names`, a public-names block per step. The
+  format it reads is in `solid-workflow-ci` § 2.
+- **`/critique specs/<feature>/plan.md`** (`critique.yml`): one job runs `solid-critic-ci` on the
+  PR's head with the scorecard's rows (`run_lens.py --prompt critique`, `critique.schema.json`).
+  `post_critique.py` posts one review, each finding on its plan line, numbered on from the PR's
+  earlier critiques (`C1`, `C2`, …); a finding on a line the PR did not change sits on the plan's
+  first changed line and names its own. Triage is the replies on each thread, as for a step.
+- **`/critique specs/<feature>/plan.md recheck`**: locally the designer sent the revision to the
+  same critic (SendMessage), which still knew its first reading. In CI every run is new, so
+  `critique_threads.py` gives it the open findings with their replies and `git diff` of the
+  spec's folder since the last critique run. It replies on each thread (resolved, not resolved),
+  and posts what the revision newly broke as new findings. A rejected finding stays rejected
+  unless its reason is false about the plan or the code: an independent check of the designer's
+  rejections, which the local loop did not have.
+- A critic that gives no answer fails the run, after the review says so (as for `/review`).
 
 ## The flow that uses it
 `/solid-workflow-ci` and its agents `solid-critic-ci`, `solid-writer-ci` and `solid-reviewer-ci`
@@ -147,6 +174,11 @@ branch is updated from the base.
   (warn, the `large` label, "look for a natural seam"). A PR into the default branch now has its
   size reported, not judged.
 
+- Plan PR (built 2026-11-28, not yet run): the plan scorecard passes the approved loans plan
+  (4654845: 18 of 18 scenarios, sizes, hot paths 1 and 4, public names for every step), and its
+  tests break the plan each way the rows check. The first CI critique gives the baseline cost;
+  the loans critique ran locally and recorded none.
+
 ## The end-to-end sandbox
 `arkataev/flow-sandbox` (private, `~/dev/flow-sandbox`): a lending library in the solid shape,
 with a done feature (catalog) and one on the roadmap (loans: borrowing, a race for the last copy,
@@ -159,6 +191,8 @@ changes.
 - Does `--max-budget-usd` stop a run under a subscription token?
 - Does a lens keep to its focus, or does each one do the whole review?
 - Is a mixed reset to the merge base a good stand-in for "the uncommitted diff"?
+- Does a CI re-check, which rereads the plan and the code, cost much more than the local
+  SendMessage? Does it catch rejections whose reason is false?
 
 ## Not in the pilot yet
 `/step` (the writer in CI), `/fix`, saving your replies as the triage, lessons, evals, tags.

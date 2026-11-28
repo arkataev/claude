@@ -1,0 +1,215 @@
+# The pilot of the CI plan critique (ci/PILOT.md): the critic agent run on a plan PR, its findings
+# posted as one PR review on the plan's lines, and on a re-check one reply per earlier finding. A
+# project calls it from its own workflow on a `/critique <plan> [recheck]` comment.
+name: flow-critique
+
+on:
+  workflow_call:
+    inputs:
+      pr:
+        type: number
+        required: true
+      command:
+        description: "The comment that asked for it: `/critique specs/<feature>/plan.md [recheck]`."
+        type: string
+        required: true
+      agent:
+        description: "The critic agent of the project's flow."
+        type: string
+        default: "solid-critic-ci"
+      setup:
+        description: "The project's install command: the critic may run the offline tests."
+        type: string
+        default: "uv sync --locked"
+      flow_repo:
+        type: string
+        default: "arkataev/claude"
+      flow_ref:
+        description: "Keep equal to the ref in the caller's `uses:` line."
+        type: string
+        default: "feature/flow-ci-pilot"
+      claude_version:
+        type: string
+        default: "2.1.332"
+      budget_usd:
+        description: "The run stops past it."
+        type: string
+        default: "5"
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN:
+        required: true
+      FLOW_REPO_TOKEN:
+        description: "Read access to the flow repo, needed only while it is private."
+        required: false
+
+permissions: {}
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    outputs:
+      plan: ${{ steps.read.outputs.plan }}
+      feature: ${{ steps.read.outputs.feature }}
+      mode: ${{ steps.read.outputs.mode }}
+      head: ${{ steps.read.outputs.head }}
+    steps:
+      - id: read
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMAND: ${{ inputs.command }}
+          PR: ${{ inputs.pr }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          line="$(printf '%s' "$COMMAND" | head -n1)"
+          plan="$(printf '%s' "$line" | awk '{print $2}')"
+          word="$(printf '%s' "$line" | awk '{print $3}')"
+          case "$plan" in
+            ''|*[!A-Za-z0-9._/-]*|/*|*..*) echo "::error::usage: /critique specs/<feature>/plan.md [recheck]"; exit 1 ;;
+            specs/*/plan.md|*/specs/*/plan.md) ;;
+            *) echo "::error::the plan is specs/<feature>/plan.md"; exit 1 ;;
+          esac
+          case "$word" in
+            '') mode=critique ;;
+            recheck) mode=recheck ;;
+            *) echo "::error::usage: /critique specs/<feature>/plan.md [recheck]"; exit 1 ;;
+          esac
+          {
+            echo "plan=$plan"
+            echo "feature=$(basename "$(dirname "$plan")")"
+            echo "mode=$mode"
+          } >> "$GITHUB_OUTPUT"
+          gh pr view "$PR" -R "$REPO" --json headRefOid -q '"head=\(.headRefOid)"' >> "$GITHUB_OUTPUT"
+          gh pr comment "$PR" -R "$REPO" --body "Flow plan $mode started for \`$plan\`: $RUN_URL"
+
+  critic:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.head }}
+          fetch-depth: 0
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.flow_repo }}
+          ref: ${{ inputs.flow_ref }}
+          path: .flow
+          token: ${{ secrets.FLOW_REPO_TOKEN || github.token }}
+      # Out of the workspace, so the critic sees neither the flow nor its own output as the project.
+      - run: mv .flow "$RUNNER_TEMP/flow"
+      - uses: astral-sh/setup-uv@v6
+      - name: Project setup
+        run: ${{ inputs.setup }}
+      - name: Install Claude Code and the flow
+        env:
+          CLAUDE_VERSION: ${{ inputs.claude_version }}
+        run: |
+          npm install -g "@anthropic-ai/claude-code@$CLAUDE_VERSION"
+          bash "$RUNNER_TEMP/flow/ci/install_flow.sh" "$RUNNER_TEMP/flow"
+      # The critic gets the plan scorecard's rows, so it spends no findings on what they report.
+      - name: Plan scorecard
+        env:
+          FEATURE: ${{ needs.prepare.outputs.feature }}
+        run: |
+          flow="$RUNNER_TEMP/flow/ci"
+          python3 "$flow/plan_checks.py" --root . --feature "$FEATURE" --out "$RUNNER_TEMP/scorecard"
+          python3 "$flow/scorecard.py" --results "$RUNNER_TEMP/scorecard" --title "Plan scorecard" \
+            --comment "$RUNNER_TEMP/comment.md" --state "$RUNNER_TEMP/state.txt" --summary "$RUNNER_TEMP/summary.txt"
+          cat "$RUNNER_TEMP/summary.txt"
+      - name: Earlier findings and their replies
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ inputs.pr }}
+          PLAN: ${{ needs.prepare.outputs.plan }}
+        run: |
+          set -o pipefail
+          out="$RUNNER_TEMP/out"
+          mkdir -p "$out"
+          gh api --paginate --slurp "repos/$REPO/pulls/$PR/comments" > "$RUNNER_TEMP/comments.json"
+          gh api --paginate --slurp "repos/$REPO/pulls/$PR/reviews" > "$RUNNER_TEMP/reviews.json"
+          python3 "$RUNNER_TEMP/flow/ci/critique_threads.py" --comments "$RUNNER_TEMP/comments.json" \
+            --reviews "$RUNNER_TEMP/reviews.json" --out-json "$out/threads.json" --out-md "$RUNNER_TEMP/threads.md"
+          since="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["since"] or "")' "$out/threads.json")"
+          if [ -n "$since" ] && git cat-file -e "$since^{commit}" 2>/dev/null; then
+            git diff "$since" HEAD -- "$(dirname "$PLAN")" > "$RUNNER_TEMP/plan.diff"
+          else
+            : > "$RUNNER_TEMP/plan.diff"
+          fi
+          echo "re-check diff: $(wc -l < "$RUNNER_TEMP/plan.diff") lines since ${since:-no critique}"
+      - name: Critique
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          AGENT: ${{ inputs.agent }}
+          MODE: ${{ needs.prepare.outputs.mode }}
+          PLAN: ${{ needs.prepare.outputs.plan }}
+          BUDGET: ${{ inputs.budget_usd }}
+        run: |
+          python3 "$RUNNER_TEMP/flow/ci/run_lens.py" --prompt "$MODE" --agent "$AGENT" --plan "$PLAN" \
+            --schema critique.schema.json --scorecard "$RUNNER_TEMP/summary.txt" \
+            --threads "$RUNNER_TEMP/threads.md" --plan-diff "$RUNNER_TEMP/plan.diff" \
+            --flow "$RUNNER_TEMP/flow" --budget "$BUDGET" --out "$RUNNER_TEMP/out/critic.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: critic
+          path: ${{ runner.temp }}/out/
+          retention-days: 14
+
+  post:
+    needs: [prepare, critic]
+    if: always() && needs.prepare.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.flow_repo }}
+          ref: ${{ inputs.flow_ref }}
+          path: flow
+          token: ${{ secrets.FLOW_REPO_TOKEN || github.token }}
+      # A critic job that broke before its upload leaves no artifact; the review then says so.
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: critic
+          path: critic
+      - name: Post
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr }}
+          REPO: ${{ github.repository }}
+          HEAD: ${{ needs.prepare.outputs.head }}
+          PLAN: ${{ needs.prepare.outputs.plan }}
+          MODE: ${{ needs.prepare.outputs.mode }}
+        run: |
+          gh pr diff "$PR" -R "$REPO" > pr.diff
+          python3 flow/ci/post_critique.py --result critic/critic.json --threads critic/threads.json \
+            --diff pr.diff --plan "$PLAN" --pr "$PR" --commit "$HEAD" --mode "$MODE" \
+            --out findings.json --review review.json --replies replies --state state.txt
+          gh api "repos/$REPO/pulls/$PR/reviews" --input review.json > /dev/null
+          for reply in replies/*.md; do
+            [ -e "$reply" ] || continue
+            gh api "repos/$REPO/pulls/$PR/comments/$(basename "$reply" .md)/replies" -F body=@"$reply" > /dev/null
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: findings
+          path: findings.json
+          retention-days: 90
+      - name: Verdict
+        run: |
+          # A critic that gave no answer fails the run after the review says so, so a silent
+          # critic never shows as a clean plan.
+          state="$(cat state.txt)"
+          echo "critique: $state"
+          [ "$state" = ok ]

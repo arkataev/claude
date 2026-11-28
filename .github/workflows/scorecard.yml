@@ -1,6 +1,7 @@
 # The step scorecard (ci/PILOT.md): deterministic checks of one step's PR and the project's own
-# gate, merged into one comment and one status. No model runs here. A project calls it on every
-# pull_request event.
+# gate, merged into one comment and one status. A plan PR (a head branch `plan/...` into
+# `feature/<name>`) gets the plan scorecard instead. No model runs here. A project calls it on
+# every pull_request event.
 name: flow-scorecard
 
 on:
@@ -48,6 +49,7 @@ permissions: {}
 
 jobs:
   gate:
+    if: ${{ !startsWith(github.event.pull_request.head.ref, 'plan/') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -78,6 +80,7 @@ jobs:
           retention-days: 14
 
   checks:
+    if: ${{ !startsWith(github.event.pull_request.head.ref, 'plan/') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -114,8 +117,42 @@ jobs:
           path: results/
           retention-days: 14
 
+  # A plan PR changes no code: no gate, and the plan's own checks instead of the step's.
+  plan:
+    if: ${{ startsWith(github.event.pull_request.head.ref, 'plan/') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: head
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.flow_repo }}
+          ref: ${{ inputs.flow_ref }}
+          path: flow
+          token: ${{ secrets.FLOW_REPO_TOKEN || github.token }}
+      - name: Run the plan checks
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          # The feature is the base branch's: plan/<anything> into feature/<name>.
+          case "$BASE_REF" in
+            feature/*) feature="${BASE_REF#feature/}" ;;
+            *) echo "::error::a plan PR goes into feature/<name>, not $BASE_REF"; exit 1 ;;
+          esac
+          python3 flow/ci/plan_checks.py --root head --feature "$feature" --out results
+      - uses: actions/upload-artifact@v4
+        with:
+          name: result-plan
+          path: results/
+          retention-days: 14
+
   report:
-    needs: [gate, checks]
+    needs: [gate, checks, plan]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -136,12 +173,20 @@ jobs:
           merge-multiple: true
           path: results
       - name: Merge
+        env:
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
         run: |
+          mkdir -p results
+          if [ "${HEAD_REF#plan/}" != "$HEAD_REF" ]; then
+            checks="coverage steps names" title="Plan scorecard"
+          else
+            checks="gate size scenarios interface" title="Step scorecard"
+          fi
           # A check whose job broke before it wrote a result still shows, as a failure.
-          for check in gate size scenarios interface; do
+          for check in $checks; do
             [ -f "results/$check.json" ] || printf '{"check": "%s", "state": "fail", "headline": "no result: its job broke first (see the run)", "details": ""}' "$check" > "results/$check.json"
           done
-          python3 flow/ci/scorecard.py --results results --comment comment.md --state state.txt
+          python3 flow/ci/scorecard.py --results results --title "$title" --comment comment.md --state state.txt
           cat comment.md >> "$GITHUB_STEP_SUMMARY"
       - name: Comment and label
         env:
@@ -157,6 +202,8 @@ jobs:
           else
             gh api "repos/$REPO/issues/$PR/comments" -F body=@comment.md > /dev/null
           fi
+          # A plan PR has no size row and gets no size label.
+          [ -f results/size.json ] || exit 0
           size="$(python3 -c 'import json; print(json.load(open("results/size.json"))["state"])')"
           gh label create large -R "$REPO" --color FBCA04 --description "Step over the size warning" --force > /dev/null
           if [ "$size" = pass ]; then

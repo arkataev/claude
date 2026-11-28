@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 MARKER = "<!-- flow-scorecard -->"
-ORDER = ("gate", "size", "scenarios", "interface")
+ORDER = ("gate", "size", "scenarios", "interface", "coverage", "steps", "names")
 MARK = {"pass": "✅", "exempt": "☑️", "warn": "⚠️", "fail": "❌"}
 
 
@@ -20,10 +20,10 @@ def overall(results: list[dict[str, str]]) -> str:
     return next((state for state in ("fail", "warn", "exempt") if state in states), "pass")
 
 
-def comment(results: list[dict[str, str]]) -> str:
+def comment(results: list[dict[str, str]], title: str = "Step scorecard") -> str:
     """The scorecard: one row per check, then each check's details."""
     rows = [f"| {r['check']} | {MARK.get(r['state'], '?')} {r['state']} | {r['headline']} |" for r in results]
-    parts = [MARKER, f"### Step scorecard: {overall(results)}", "", "| check | state | result |", "|---|---|---|", *rows]
+    parts = [MARKER, f"### {title}: {overall(results)}", "", "| check | state | result |", "|---|---|---|", *rows]
     for result in results:
         if result["details"]:
             opened = " open" if result["state"] == "fail" else ""
@@ -45,7 +45,7 @@ def main() -> int:
     args = _arguments()
     results = [json.loads(path.read_text()) for path in Path(args.results).glob("*.json")]
     results.sort(key=lambda r: ORDER.index(r["check"]) if r["check"] in ORDER else len(ORDER))
-    Path(args.comment).write_text(comment(results))
+    Path(args.comment).write_text(comment(results, args.title))
     if args.summary:
         Path(args.summary).write_text(summary(results))
     Path(args.state).write_text(overall(results))
@@ -58,6 +58,7 @@ def _arguments() -> argparse.Namespace:
     parser.add_argument("--results", required=True, help="the folder of the checks' result files")
     parser.add_argument("--comment", required=True)
     parser.add_argument("--state", required=True)
+    parser.add_argument("--title", default="Step scorecard", help="the comment's heading: a step's or a plan's")
     parser.add_argument("--summary", help="also write the rows as plain text for a reviewer")
     return parser.parse_args()
 

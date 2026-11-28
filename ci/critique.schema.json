@@ -1,0 +1,44 @@
+{
+  "type": "object",
+  "properties": {
+    "findings": {
+      "type": "array",
+      "description": "Every finding of the report, one item each: blocking, questions for the user, gaps, challenges. On a re-check, only what the revision newly broke. Empty when nothing was found.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "file": { "type": "string", "description": "Repo-relative path of the plan, or of another file in the spec's folder, that the finding is about." },
+          "line": { "type": "integer", "minimum": 0, "description": "1-based line of that file the finding is about (the step's row, the decision, the section heading); 0 when no line fits." },
+          "kind": { "type": "string", "enum": ["blocking", "question", "gap", "challenge"], "description": "blocking: breaks the spec, an invariant or a design rule, or a false claim about the code; question: a decision that is the user's; gap: a missing guard, hot-path flag, ADR draft, gateway test or eval; challenge: a simpler shape (at most three)." },
+          "rule": { "type": "string", "description": "The rule ID of solid-principles (S1, T2, ...) or `global: <rule name>`, or the scenario." },
+          "summary": { "type": "string", "description": "The flaw in one sentence; for a question, the question." },
+          "evidence": { "type": "string", "description": "What shows it: code as file:line, or the plan's section, and what it says." },
+          "fix": { "type": "string", "description": "The fix in one line; for a question, the options." },
+          "verified": { "type": "string", "enum": ["verified", "by_reading"], "description": "verified: by reading the code or by a throwaway script; by_reading: by reading the plan." },
+          "guard": { "type": "string", "description": "`candidate guard: <tool and rule>` when a tool could catch it, else empty." }
+        },
+        "required": ["file", "line", "kind", "rule", "summary", "evidence", "fix", "verified", "guard"]
+      }
+    },
+    "checks": {
+      "type": "array",
+      "description": "Re-check only: one item per earlier finding the prompt lists. Empty on a first critique.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string", "description": "The finding's id, as the prompt gives it (C3)." },
+          "status": { "type": "string", "enum": ["resolved", "not_resolved"] },
+          "note": { "type": "string", "description": "One line: what the revision did, or what is still wrong and the evidence." }
+        },
+        "required": ["id", "status", "note"]
+      }
+    },
+    "clean_areas": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "One line per area checked and found clean."
+    },
+    "report": { "type": "string", "description": "The critique report, as text (at most 60 lines; a re-check at most 15)." }
+  },
+  "required": ["findings", "checks", "clean_areas", "report"]
+}
