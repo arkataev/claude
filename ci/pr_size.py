@@ -82,8 +82,14 @@ def tally(files: list[dict[str, object]], patterns: Patterns) -> dict[Kind, Tall
     return {kind: Tally(lines[kind], counts[kind]) for kind in Kind}
 
 
-def judge(source_lines: int, warn: int, fail: int, labels: list[str], body: str) -> Verdict:
-    """Judge the source lines against the thresholds and the exemption."""
+def judge(source_lines: int, warn: int, fail: int, labels: list[str], body: str, *, final: bool = False) -> Verdict:
+    """Judge the source lines against the thresholds and the exemption.
+
+    The feature's PR into the default branch is the sum of its steps, each already held to the cap
+    as its own PR, so its size is reported and never judged.
+    """
+    if final:
+        return Verdict(State.PASS, f"{source_lines} source lines in the whole feature; the cap is per step, and each step was its own PR.")
     if source_lines <= warn:
         return Verdict(State.PASS, f"{source_lines} source lines, within {warn}.")
     if EXEMPT_LABEL in labels:
@@ -133,7 +139,7 @@ def main() -> int:
     files = json.loads(Path(args.files).read_text())
     tallies = tally(files, patterns)
     labels = [label for label in args.labels.split(",") if label]
-    verdict = judge(tallies[Kind.SOURCE].lines, args.warn, args.fail, labels, Path(args.body).read_text())
+    verdict = judge(tallies[Kind.SOURCE].lines, args.warn, args.fail, labels, Path(args.body).read_text(), final=args.final)
     result = {
         "check": "size",
         "state": verdict.state,
@@ -161,6 +167,7 @@ def _arguments() -> argparse.Namespace:
     parser.add_argument("--warn", type=int, default=400)
     parser.add_argument("--fail", type=int, default=800)
     parser.add_argument("--result", required=True)
+    parser.add_argument("--final", action="store_true", help="the feature's PR into the default branch")
     return parser.parse_args()
 
 

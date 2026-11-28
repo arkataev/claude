@@ -75,6 +75,15 @@ class TestJudge(unittest.TestCase):
 
         self.assertEqual(verdict.state, State.FAIL)
 
+    def test_the_feature_pr_is_reported_not_judged(self) -> None:
+        verdict = judge(5000, 400, 800, [], "", final=True)
+
+        self.assertEqual(verdict.state, State.PASS)
+        self.assertIn("5000 source lines in the whole feature", verdict.message)
+
+    def test_a_step_over_the_cap_still_fails_when_not_final(self) -> None:
+        self.assertEqual(judge(5000, 400, 800, [], "", final=False).state, State.FAIL)
+
     def test_a_reason_without_the_label_does_not_exempt(self) -> None:
         self.assertEqual(judge(900, 400, 800, [], "Size exempt: big").state, State.FAIL)
 

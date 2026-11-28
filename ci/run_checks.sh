@@ -24,11 +24,12 @@ gh api --paginate --slurp "repos/$REPO/pulls/$PR/files" \
   | python3 -c 'import json,sys; print(json.dumps([f for page in json.load(sys.stdin) for f in page]))' > "$work/files.json"
 git -C "$HEAD_DIR" worktree add --detach "$work/base" "$(git -C "$HEAD_DIR" merge-base "$base_sha" HEAD)" > /dev/null
 
-python3 "$flow/ci/pr_size.py" --files "$work/files.json" --labels "$labels" --body "$work/body.txt" \
-  --source "$SOURCE" --tests "$TESTS" --ignored "${IGNORED:-}" --warn "${WARN:-400}" --fail "${FAIL:-800}" \
-  --result "$OUT/size.json"
+# A PR into the default branch is the feature's PR: its steps were reviewed and capped one by one.
 final=()
 [ "$base_ref" = "$default_branch" ] && final=(--final)
+python3 "$flow/ci/pr_size.py" --files "$work/files.json" --labels "$labels" --body "$work/body.txt" \
+  --source "$SOURCE" --tests "$TESTS" --ignored "${IGNORED:-}" --warn "${WARN:-400}" --fail "${FAIL:-800}" \
+  "${final[@]}" --result "$OUT/size.json"
 python3 "$flow/ci/scenarios.py" --root "$HEAD_DIR" --base-root "$work/base" --tests "$TESTS" \
   --branch "$head_branch" "${final[@]}" --result "$OUT/scenarios.json"
 python3 "$flow/ci/interface.py" --root "$HEAD_DIR" --base-root "$work/base" --source "$SOURCE" \

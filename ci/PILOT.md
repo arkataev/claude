@@ -137,6 +137,16 @@ branch is updated from the base.
   by step 3's service tests. $0.73 API-equivalent, 2.2 minutes; the steps shrink (333, 98, 56
   source lines) while the test ratio grows.
 
+- Run 8 (loans step 4: overdue, 89 source lines; then the feature PR): hand mutants of the
+  overdue path, 7 of 8 killed (the range bound, the order, the domain's cutoff, the days, both
+  reads of a stored loan). The survivor, the store's `<` as `<=`, is the one the designer
+  declared, and it is a design point rather than a test gap: the overdue rule is applied twice,
+  by the store's range and by the domain's filter, so the domain hides any slack in the store.
+  The merge script showed "4 findings" for the lens's 5 (two near lines joined). The feature PR
+  then showed a flaw of the size check: it judged the sum of four capped steps as one step
+  (warn, the `large` label, "look for a natural seam"). A PR into the default branch now has its
+  size reported, not judged.
+
 ## The end-to-end sandbox
 `arkataev/flow-sandbox` (private, `~/dev/flow-sandbox`): a lending library in the solid shape,
 with a done feature (catalog) and one on the roadmap (loans: borrowing, a race for the last copy,
